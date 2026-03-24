@@ -1,0 +1,607 @@
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    // 首页 - 返回HTML
+    if (path === '/' || path === '/index.html') {
+      return new Response(HTML_TEMPLATE, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      });
+    }
+
+    // API: 生成邮箱
+    if (path === '/api/alias' && request.method === 'GET') {
+      return handleGenerateAlias(request, env);
+    }
+
+    // API: 获取邮件列表
+    if (path.match(/^\/api\/emails\/[^/]+\/[^/]+$/) && request.method === 'GET') {
+      const match = path.match(/^\/api\/emails\/([^/]+)\/([^/]+)$/);
+      return handleGetEmails(match[1], match[2], env);
+    }
+
+    // API: 删除邮箱
+    if (path.match(/^\/api\/delete\/[^/]+\/[^/]+$/) && request.method === 'DELETE') {
+      const match = path.match(/^\/api\/delete\/([^/]+)\/([^/]+)$/);
+      return handleDeleteAlias(match[1], match[2], env);
+    }
+
+    // API: 接收邮件 (Email Routing webhook)
+    if (path === '/api/ingest' && request.method === 'POST') {
+      return handleIngestEmail(request, env);
+    }
+
+    return new Response('Not Found', { status: 404 });
+  },
+
+  async email(message, env, ctx) {
+    const to = message.to;
+    const [alias] = to.split('@');
+    
+    let body = '';
+    let rawHeaders = '';
+    
+    // 读取原始邮件
+    if (message.raw && message.raw.getReader) {
+      try {
+        const reader = message.raw.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          body += decoder.decode(value, { stream: true });
+        }
+        // 分离 headers 和 body
+        const headerEnd = body.indexOf('\r\n\r\n');
+        if (headerEnd > 0) {
+          rawHeaders = body.substring(0, headerEnd);
+        }
+      } catch (readError) {
+        console.error('Failed to read raw email:', readError);
+      }
+    }
+    
+    // 从 From header 提取显示名
+    let from = message.from;
+    const fromHeaderMatch = rawHeaders.match(/^From:\s*(.+)$/im);
+    if (fromHeaderMatch) {
+      const fromHeader = fromHeaderMatch[1].trim();
+      // 匹配 "Name" <email> 或 Name <email>
+      const namedMatch = fromHeader.match(/"([^"]+)"\s*<([^>]+)>/i) || fromHeader.match(/([^<]+)\s*<([^>]+)>/i);
+      if (namedMatch) {
+        from = namedMatch[1].trim() || namedMatch[2];
+      } else if (fromHeader.includes('<')) {
+        from = fromHeader;
+      }
+    }
+    
+    // 解码 encoded words (=?utf-8?B?...?= or =?utf-8?Q?...?=)
+    from = from.replace(/=\?utf-8\?([BQ])\?([^?]+)\?=/gi, (_, encoding, text) => {
+      try {
+        if (encoding.toUpperCase() === 'B') {
+          return new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
+        } else {
+          return text.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_, hex) => 
+            String.fromCharCode(parseInt(hex, 16))
+          );
+        }
+      } catch { return text; }
+    });
+    
+    const subject = message.headers.get('subject') || '(无主题)';
+    
+    // quoted-printable 解码函数（支持 UTF-8）
+    const decodeQP = (str) => {
+      // 先合并软换行
+      let decoded = str.replace(/=\r?\n/g, '');
+      // 解码 quoted-printable 为 bytes
+      const bytes = [];
+      let i = 0;
+      while (i < decoded.length) {
+        if (decoded[i] === '=' && i + 2 < decoded.length) {
+          const hex = decoded.substr(i + 1, 2);
+          if (/^[0-9A-F]{2}$/i.test(hex)) {
+            bytes.push(parseInt(hex, 16));
+            i += 3;
+            continue;
+          }
+        }
+        bytes.push(decoded.charCodeAt(i));
+        i++;
+      }
+      return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+    };
+    
+    // 优先提取 HTML 内容（格式更好）
+    let textContent = '';
+    const htmlMatch = body.match(/Content-Type:\s*text\/html[\s\S]*?\r?\n\r?\n([\s\S]*?)(?=\r?\n--_?|\r?\n--$|$)/i);
+    if (htmlMatch && htmlMatch[1]) {
+      let html = htmlMatch[1];
+      // 检查是否有 quoted-printable 编码
+      if (body.match(/Content-Transfer-Encoding:\s*quoted-printable/i)) {
+        html = decodeQP(html);
+      }
+      textContent = html
+        .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/&[a-z]+;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    
+    // 如果 HTML 内容太少，尝试纯文本
+    if (!textContent || textContent.length < 50) {
+      const textMatch = body.match(/Content-Type:\s*text\/plain[\s\S]*?\r?\n\r?\n([\s\S]*?)(?=\r?\n--_?|\r?\n--$|$)/i);
+      if (textMatch && textMatch[1]) {
+        let text = textMatch[1];
+        if (body.match(/Content-Transfer-Encoding:\s*quoted-printable/i)) {
+          text = decodeQP(text);
+        }
+        textContent = text.trim();
+      }
+    }
+
+    const emailData = {
+      id: crypto.randomUUID(),
+      from: from,
+      to: to,
+      subject: subject,
+      body: textContent || body.substring(0, 2000) || '(邮件内容为空)',
+      receivedAt: Date.now()
+    };
+
+    await env.ALIAS_CACHE.put(
+      `email:${alias}:${emailData.id}`,
+      JSON.stringify(emailData),
+      { expirationTtl: parseInt(env.EXPIRE_HOURS || '24') * 3600 }
+    );
+    
+    // 追加邮件 ID 到索引列表（避免使用 list()）
+    const ttl = parseInt(env.EXPIRE_HOURS || '24') * 3600;
+    const existingIds = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
+    const ids = existingIds ? JSON.parse(existingIds) : [];
+    ids.push(emailData.id);
+    await env.ALIAS_CACHE.put(`email_ids:${alias}`, JSON.stringify(ids), { expirationTtl: ttl });
+    
+    // 必须调用 forward/reject/setReject，否则会报错
+    message.forward(env.FORWARD_EMAIL);
+  }
+};
+
+// 生成随机别名
+function generateRandomAlias(length = 10) {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let result = '';
+  for (let i = 0; i < length; i++) {
+    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return result;
+}
+
+// 创建签名
+function createAliasSignature(alias, secret, expireHours) {
+  const expireAt = Date.now() + expireHours * 60 * 60 * 1000;
+  const data = `${alias}:${expireAt}`;
+  return btoa(data + ':' + secret);
+}
+
+// 验证签名
+function verifyAliasSignature(alias, signature, secret) {
+  try {
+    const decoded = atob(signature);
+    const parts = decoded.split(':');
+    if (parts.length !== 3) return false;
+    const [storedAlias, expireAt, sigKey] = parts;
+    return sigKey === secret && storedAlias === alias && Date.now() <= parseInt(expireAt);
+  } catch {
+    return false;
+  }
+}
+
+// 处理：生成邮箱
+async function handleGenerateAlias(request, env) {
+  try {
+    const url = new URL(request.url);
+    const customPrefix = url.searchParams.get('prefix');
+    const alias = customPrefix ? customPrefix.trim() : generateRandomAlias();
+    const expireHours = parseInt(env.EXPIRE_HOURS || '24');
+    const signature = createAliasSignature(alias, env.SECRET_KEY, expireHours);
+
+    return new Response(JSON.stringify({
+      email: `${alias}@${env.DOMAIN}`,
+      alias,
+      signature,
+      expiresAt: Date.now() + expireHours * 60 * 60 * 1000
+    }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  } catch (error) {
+    return new Response(JSON.stringify({ error: error.message }), { 
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}
+
+// 处理：获取邮件
+async function handleGetEmails(alias, signature, env) {
+  try {
+    // 验证签名
+    if (!verifyAliasSignature(alias, signature, env.SECRET_KEY)) {
+      return new Response(JSON.stringify({ error: 'Invalid or expired signature' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    // 从索引列表获取邮件 ID（避免 list()）
+    const idsJson = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
+    if (!idsJson) {
+      return new Response(JSON.stringify({ emails: [], count: 0 }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    
+    const ids = JSON.parse(idsJson);
+    const emails = await Promise.all(
+      ids.map(async (id) => {
+        const data = await env.ALIAS_CACHE.get(`email:${alias}:${id}`);
+        return data ? JSON.parse(data) : null;
+      })
+    );
+
+    const validEmails = emails.filter(e => e !== null).sort((a, b) => b.receivedAt - a.receivedAt);
+
+    return new Response(JSON.stringify({
+      emails: validEmails,
+      count: validEmails.length
+    }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  } catch (error) {
+    return new Response(JSON.stringify({ error: error.message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}
+
+// 处理：删除邮箱
+async function handleDeleteAlias(alias, signature, env) {
+  try {
+    if (!verifyAliasSignature(alias, signature, env.SECRET_KEY)) {
+      return new Response(JSON.stringify({ error: 'Invalid signature' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    // 从索引列表获取邮件 ID 并删除（避免 list()）
+    const idsJson = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
+    if (idsJson) {
+      const ids = JSON.parse(idsJson);
+      await Promise.all(ids.map(id => env.ALIAS_CACHE.delete(`email:${alias}:${id}`)));
+    }
+    await env.ALIAS_CACHE.delete(`email_ids:${alias}`);
+
+    return new Response(JSON.stringify({ success: true }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  } catch (error) {
+    return new Response(JSON.stringify({ error: error.message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}
+
+// 处理：接收邮件
+async function handleIngestEmail(request, env) {
+  try {
+    const formData = await request.formData();
+    const to = formData.get('to');
+    const from = formData.get('from');
+    const subject = formData.get('subject') || '(无主题)';
+    const text = formData.get('text') || '';
+    const html = formData.get('html') || '';
+    
+    // 提取别名
+    const [alias] = to.split('@');
+    
+    // 创建邮件对象
+    const email = {
+      id: crypto.randomUUID(),
+      from,
+      subject,
+      body: text || html,
+      receivedAt: Date.now()
+    };
+
+    // 保存到 KV
+    const ttl = parseInt(env.EXPIRE_HOURS || '24') * 3600;
+    await env.ALIAS_CACHE.put(
+      `email:${alias}:${email.id}`,
+      JSON.stringify(email),
+      { expirationTtl: ttl }
+    );
+    
+    // 追加邮件 ID 到索引列表（避免使用 list()）
+    const existingIds = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
+    const ids = existingIds ? JSON.parse(existingIds) : [];
+    ids.push(email.id);
+    await env.ALIAS_CACHE.put(`email_ids:${alias}`, JSON.stringify(ids), { expirationTtl: ttl });
+
+    return new Response(JSON.stringify({ success: true, emailId: email.id }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  } catch (error) {
+    return new Response(JSON.stringify({ error: error.message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}
+
+// HTML 模板
+const HTML_TEMPLATE = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>临时邮箱</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%23f8bbd0'/><g fill='%23f48fb1'><ellipse cx='35' cy='38' rx='12' ry='18' transform='rotate(-30 35 38)'/><ellipse cx='65' cy='38' rx='12' ry='18' transform='rotate(30 65 38)'/><ellipse cx='30' cy='58' rx='12' ry='18' transform='rotate(-15 30 58)'/><ellipse cx='70' cy='58' rx='12' ry='18' transform='rotate(15 70 58)'/><ellipse cx='50' cy='70' rx='12' ry='18' transform='rotate(0 50 70)'/></g><circle cx='50' cy='50' r='10' fill='%23fff59d'/><circle cx='48' cy='47' r='2' fill='%23ffcc02'/><circle cx='53' cy='49' r='2' fill='%23ffcc02'/><circle cx='50' cy='54' r='1.5' fill='%23ffcc02'/></svg>" type="image/svg+xml">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700;900&display=swap');
+    body { font-family: 'Noto Serif SC', Georgia, serif; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .paper-texture { background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%' height='100%' filter='url(%23noise)' opacity='0.05'/%3E%3C/svg%3E"); }
+  </style>
+</head>
+<body class="bg-[#e8e4d9] text-black min-h-screen paper-texture">
+  <div class="p-4 md:p-8 lg:p-12 max-w-6xl mx-auto">
+    <header class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+      <div>
+        <h1 class="text-4xl md:text-5xl font-black tracking-tight mb-2">Temp Mail</h1>
+        <p class="opacity-60 text-lg">临时邮箱，阅后即焚</p>
+      </div>
+      <div id="statusBadge" class="hidden px-4 py-2 bg-white border-2 border-black shadow-[4px_4px_0_0_rgba(0,0,0,1)] -rotate-1">
+        <span class="text-sm font-bold">自动刷新中</span>
+      </div>
+    </header>
+
+    <div class="grid md:grid-cols-[380px_1fr] gap-6">
+      <!-- 左侧：邮箱生成 -->
+      <section class="bg-white border-2 border-black p-6 shadow-[6px_6px_0_0_rgba(0,0,0,1)] rotate-[0.5deg]">
+        <div class="mb-6">
+          <label class="block text-xs font-black uppercase tracking-widest mb-3 opacity-70">自定义前缀</label>
+          <div class="relative">
+            <input type="text" id="prefixInput" placeholder="留空随机生成" 
+              class="w-full px-4 py-3 border-2 border-black font-mono text-lg focus:outline-none focus:shadow-[3px_3px_0_0_rgba(0,0,0,1)] transition-shadow">
+            <span class="absolute right-4 top-1/2 -translate-y-1/2 font-bold opacity-50">@<span id="domainDisplay">loading...</span></span>
+          </div>
+        </div>
+
+        <button id="generateBtn" class="w-full py-4 bg-black text-white font-black text-lg uppercase tracking-wide border-2 border-black shadow-[4px_4px_0_0_rgba(0,0,0,1)] hover:shadow-[2px_2px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all">
+          生成邮箱
+        </button>
+
+        <div id="emailDisplay" class="hidden mt-6 p-4 bg-[#fff9c4] border-2 border-black -rotate-1">
+          <div class="text-xs font-black uppercase tracking-widest mb-2 opacity-70">你的临时邮箱</div>
+          <div id="emailAddress" class="text-xl font-bold font-mono break-all mb-2"></div>
+          <div id="emailInfo" class="text-sm opacity-60"></div>
+        </div>
+
+        <div id="actionButtons" class="hidden mt-4 flex gap-3">
+          <button id="copyBtn" class="flex-1 py-3 bg-white border-2 border-black font-bold shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all">复制</button>
+          <button id="deleteBtn" class="flex-1 py-3 bg-[#ffcdd2] border-2 border-black font-bold shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all">删除</button>
+        </div>
+      </section>
+
+      <!-- 右侧：收件箱 -->
+      <section class="bg-white border-2 border-black p-6 shadow-[6px_6px_0_0_rgba(0,0,0,1)] -rotate-[0.5deg]">
+        <div class="flex items-center justify-between mb-6">
+          <h2 class="text-2xl font-black">收件箱</h2>
+          <div id="emailCount" class="px-3 py-1 bg-black text-white text-sm font-bold">0</div>
+        </div>
+        
+        <div id="emailList" class="space-y-4 max-h-[500px] overflow-y-auto no-scrollbar">
+          <div class="text-center py-12 opacity-50">
+            <div class="text-6xl mb-4">✉️</div>
+            <p>点击「生成邮箱」开始使用</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 邮件详情弹窗 -->
+  <div id="emailModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-[#e8e4d9] border-2 border-black w-full max-w-2xl max-h-[80vh] overflow-y-auto shadow-[8px_8px_0_0_rgba(0,0,0,1)]">
+      <div class="sticky top-0 bg-black text-white p-4 flex justify-between items-center">
+        <span class="font-black text-lg">邮件详情</span>
+        <button id="modalClose" class="px-4 py-2 bg-white text-black font-bold border-2 border-white hover:bg-gray-100">关闭</button>
+      </div>
+      <div class="p-6 space-y-4">
+        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+          <span class="text-xs font-black uppercase opacity-50">发件人</span>
+          <span id="detailFrom" class="font-bold break-all"></span>
+        </div>
+        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+          <span class="text-xs font-black uppercase opacity-50">收件人</span>
+          <span id="detailTo" class="font-mono text-sm break-all"></span>
+        </div>
+        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+          <span class="text-xs font-black uppercase opacity-50">主题</span>
+          <span id="detailSubject" class="font-bold"></span>
+        </div>
+        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+          <span class="text-xs font-black uppercase opacity-50">时间</span>
+          <span id="detailTime" class="opacity-70"></span>
+        </div>
+        <hr class="border-black">
+        <div>
+          <div class="text-xs font-black uppercase opacity-50 mb-2">内容</div>
+          <div id="detailContent" class="bg-white border-2 border-black p-4 whitespace-pre-wrap font-mono text-sm max-h-[300px] overflow-y-auto"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentAlias = null;
+    let currentSignature = null;
+    let currentEmail = null;
+    let emailsData = [];
+    let refreshInterval = null;
+    let lastEmailCount = 0;
+
+    const $ = id => document.getElementById(id);
+$('domainDisplay').textContent = window.location.host;
+
+    $('generateBtn').addEventListener('click', async () => {
+      try {
+        const prefix = $('prefixInput').value.trim();
+        const url = prefix ? '/api/alias?prefix=' + encodeURIComponent(prefix) : '/api/alias';
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('生成失败');
+        const data = await res.json();
+        
+        currentAlias = data.alias;
+        currentSignature = data.signature;
+        currentEmail = data.email;
+        
+        $('emailAddress').textContent = data.email;
+        $('emailInfo').textContent = '过期: ' + new Date(data.expiresAt).toLocaleString('zh-CN');
+        $('emailDisplay').classList.remove('hidden');
+        $('actionButtons').classList.remove('hidden');
+        $('generateBtn').textContent = '重新生成';
+        
+        emailsData = [];
+        lastEmailCount = 0;
+        renderEmails();
+        startAutoRefresh();
+      } catch (e) {
+        alert('生成失败: ' + e.message);
+      }
+    });
+
+    $('copyBtn').addEventListener('click', () => {
+      if (currentEmail) {
+        navigator.clipboard.writeText(currentEmail).then(() => {
+          $('copyBtn').textContent = '已复制!';
+          setTimeout(() => $('copyBtn').textContent = '复制', 1500);
+        });
+      }
+    });
+
+    $('deleteBtn').addEventListener('click', async () => {
+      if (!confirm('确定删除？')) return;
+      try {
+        await fetch('/api/delete/' + currentAlias + '/' + currentSignature, { method: 'DELETE' });
+        stopAutoRefresh();
+        currentAlias = null;
+        currentSignature = null;
+        currentEmail = null;
+        emailsData = [];
+        $('emailDisplay').classList.add('hidden');
+        $('actionButtons').classList.add('hidden');
+        $('generateBtn').textContent = '生成邮箱';
+        $('prefixInput').value = '';
+        renderEmails();
+      } catch (e) {
+        alert('删除失败');
+      }
+    });
+
+    async function loadEmails() {
+      if (!currentAlias || !currentSignature) return;
+      try {
+        const res = await fetch('/api/emails/' + currentAlias + '/' + currentSignature);
+        if (!res.ok) return;
+        const data = await res.json();
+        const newEmails = data.emails || [];
+        
+        if (newEmails.length > lastEmailCount) {
+          if (lastEmailCount > 0 && Notification.permission === 'granted') {
+            new Notification('新邮件到达!');
+          }
+        }
+        lastEmailCount = newEmails.length;
+        emailsData = newEmails;
+        renderEmails();
+      } catch (e) {}
+    }
+
+    function renderEmails() {
+      $('emailCount').textContent = emailsData.length;
+      
+      if (emailsData.length === 0) {
+        $('emailList').innerHTML = '<div class="text-center py-12 opacity-50"><div class="text-6xl mb-4">📭</div><p>暂无邮件，等待中...</p></div>';
+        return;
+      }
+
+      $('emailList').innerHTML = emailsData.map((email, i) => {
+        const preview = (email.body || '').substring(0, 80);
+        return '<div class="p-4 border-2 border-black bg-white shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer" data-idx="' + i + '" style="transform: rotate(' + (i % 2 ? 0.5 : -0.5) + 'deg)">' +
+          '<div class="flex justify-between items-start mb-2">' +
+            '<span class="font-bold truncate flex-1">' + esc(email.from) + '</span>' +
+            '<span class="text-xs opacity-50 ml-2">' + new Date(email.receivedAt).toLocaleTimeString('zh-CN', {hour:'2-digit',minute:'2-digit'}) + '</span>' +
+          '</div>' +
+          '<div class="font-black text-lg mb-1">' + esc(email.subject || '(无主题)') + '</div>' +
+          '<div class="text-sm opacity-60 truncate">' + esc(preview) + '</div>' +
+        '</div>';
+      }).join('');
+
+      $('emailList').querySelectorAll('[data-idx]').forEach(el => {
+        el.addEventListener('click', () => showDetail(emailsData[+el.dataset.idx]));
+      });
+    }
+
+    function showDetail(email) {
+      if (!email) return;
+      $('detailFrom').textContent = email.from || '';
+      $('detailTo').textContent = currentEmail || '';
+      $('detailSubject').textContent = email.subject || '(无主题)';
+      $('detailTime').textContent = new Date(email.receivedAt).toLocaleString('zh-CN');
+      $('detailContent').textContent = email.body || '';
+      $('emailModal').classList.remove('hidden');
+    }
+
+    $('modalClose').addEventListener('click', () => $('emailModal').classList.add('hidden'));
+    $('emailModal').addEventListener('click', e => { if (e.target === $('emailModal')) $('emailModal').classList.add('hidden'); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') $('emailModal').classList.add('hidden'); });
+
+    function startAutoRefresh() {
+      stopAutoRefresh();
+      $('statusBadge').classList.remove('hidden');
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+      }
+      refreshInterval = setInterval(loadEmails, 5000);
+      loadEmails();
+    }
+
+    function stopAutoRefresh() {
+      if (refreshInterval) {
+        clearInterval(refreshInterval);
+        refreshInterval = null;
+      }
+      $('statusBadge').classList.add('hidden');
+    }
+
+    function esc(t) {
+      if (!t) return '';
+      const d = document.createElement('div');
+      d.textContent = t;
+      return d.innerHTML;
+    }
+  </script>
+</body>
+</html>`;

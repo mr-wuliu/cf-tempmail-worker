@@ -1,0 +1,11 @@
+{
+  "name": "cf-tempmail",
+  "version": "1.0.0",
+  "description": "Anonymous temporary email service on Cloudflare",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.64.0"
+  }
+}
