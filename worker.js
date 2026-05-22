@@ -1,3 +1,14 @@
+const rateLimits = {};
+function checkRateLimit(ip) {
+  const now = Date.now();
+  if (!rateLimits[ip] || now - rateLimits[ip].ts > 60000) {
+    rateLimits[ip] = { ts: now, count: 1 };
+    return true;
+  }
+  rateLimits[ip].count++;
+  return rateLimits[ip].count <= 10;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -12,6 +23,10 @@ export default {
 
     // API: 生成邮箱
     if (path === '/api/alias' && request.method === 'GET') {
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (!checkRateLimit(ip)) {
+        return new Response(JSON.stringify({ error: '请求过于频繁，请稍后再试' }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+      }
       return handleGenerateAlias(request, env);
     }
 
@@ -29,6 +44,10 @@ export default {
 
     // API: 接收邮件 (Email Routing webhook)
     if (path === '/api/ingest' && request.method === 'POST') {
+      const token = request.headers.get('Authorization')?.replace('Bearer ', '');
+      if (token !== env.INGEST_SECRET) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+      }
       return handleIngestEmail(request, env);
     }
 
@@ -158,18 +177,19 @@ export default {
     await env.ALIAS_CACHE.put(
       `email:${alias}:${emailData.id}`,
       JSON.stringify(emailData),
-      { expirationTtl: parseInt(env.EXPIRE_HOURS || '24') * 3600 }
+      { expirationTtl: parseInt(env.EXPIRE_MINUTES || '10') * 60 }
     );
     
     // 追加邮件 ID 到索引列表（避免使用 list()）
-    const ttl = parseInt(env.EXPIRE_HOURS || '24') * 3600;
+    const ttl = parseInt(env.EXPIRE_MINUTES || '10') * 60;
     const existingIds = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
     const ids = existingIds ? JSON.parse(existingIds) : [];
+    if (ids.length >= 100) {
+      const removeIds = ids.splice(0, ids.length - 99);
+      await Promise.all(removeIds.map(id => env.ALIAS_CACHE.delete(`email:${alias}:${id}`)));
+    }
     ids.push(emailData.id);
     await env.ALIAS_CACHE.put(`email_ids:${alias}`, JSON.stringify(ids), { expirationTtl: ttl });
-    
-    // 必须调用 forward/reject/setReject，否则会报错
-    message.forward(env.FORWARD_EMAIL);
   }
 };
 
@@ -183,21 +203,30 @@ function generateRandomAlias(length = 10) {
   return result;
 }
 
-// 创建签名
-function createAliasSignature(alias, secret, expireHours) {
-  const expireAt = Date.now() + expireHours * 60 * 60 * 1000;
+async function createAliasSignature(alias, secret, expireMinutes) {
+  const expireAt = Date.now() + expireMinutes * 60 * 1000;
   const data = `${alias}:${expireAt}`;
-  return btoa(data + ':' + secret);
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data));
+  const hex = [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return `${data}:${hex}`;
 }
 
-// 验证签名
-function verifyAliasSignature(alias, signature, secret) {
+async function verifyAliasSignature(alias, signature, secret) {
   try {
-    const decoded = atob(signature);
-    const parts = decoded.split(':');
-    if (parts.length !== 3) return false;
-    const [storedAlias, expireAt, sigKey] = parts;
-    return sigKey === secret && storedAlias === alias && Date.now() <= parseInt(expireAt);
+    const idx = signature.lastIndexOf(':');
+    if (idx === -1) return false;
+    const data = signature.substring(0, idx);
+    const hex = signature.substring(idx + 1);
+    const firstColon = data.indexOf(':');
+    if (firstColon === -1) return false;
+    const storedAlias = data.substring(0, firstColon);
+    const expireAtStr = data.substring(firstColon + 1);
+    if (storedAlias !== alias) return false;
+    if (Date.now() > parseInt(expireAtStr)) return false;
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const sigBytes = new Uint8Array(hex.match(/.{2}/g).map(h => parseInt(h, 16)));
+    return await crypto.subtle.verify('HMAC', key, sigBytes, new TextEncoder().encode(data));
   } catch {
     return false;
   }
@@ -208,15 +237,20 @@ async function handleGenerateAlias(request, env) {
   try {
     const url = new URL(request.url);
     const customPrefix = url.searchParams.get('prefix');
+    if (customPrefix) {
+      const trimmed = customPrefix.trim();
+      if (trimmed.length > 30) return new Response(JSON.stringify({ error: '前缀最长30个字符' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      if (!/^[a-zA-Z0-9._-]+$/.test(trimmed)) return new Response(JSON.stringify({ error: '前缀只允许字母、数字、.、_、-' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
     const alias = customPrefix ? customPrefix.trim() : generateRandomAlias();
-    const expireHours = parseInt(env.EXPIRE_HOURS || '24');
-    const signature = createAliasSignature(alias, env.SECRET_KEY, expireHours);
+    const expireMinutes = parseInt(env.EXPIRE_MINUTES || '10');
+    const signature = await createAliasSignature(alias, env.SECRET_KEY, expireMinutes);
 
     return new Response(JSON.stringify({
       email: `${alias}@${env.DOMAIN}`,
       alias,
       signature,
-      expiresAt: Date.now() + expireHours * 60 * 60 * 1000
+      expiresAt: Date.now() + expireMinutes * 60 * 1000
     }), {
       headers: { 'Content-Type': 'application/json' }
     });
@@ -323,7 +357,7 @@ async function handleIngestEmail(request, env) {
     };
 
     // 保存到 KV
-    const ttl = parseInt(env.EXPIRE_HOURS || '24') * 3600;
+    const ttl = parseInt(env.EXPIRE_MINUTES || '10') * 60;
     await env.ALIAS_CACHE.put(
       `email:${alias}:${email.id}`,
       JSON.stringify(email),
@@ -333,6 +367,10 @@ async function handleIngestEmail(request, env) {
     // 追加邮件 ID 到索引列表（避免使用 list()）
     const existingIds = await env.ALIAS_CACHE.get(`email_ids:${alias}`);
     const ids = existingIds ? JSON.parse(existingIds) : [];
+    if (ids.length >= 100) {
+      const removeIds = ids.splice(0, ids.length - 99);
+      await Promise.all(removeIds.map(id => env.ALIAS_CACHE.delete(`email:${alias}:${id}`)));
+    }
     ids.push(email.id);
     await env.ALIAS_CACHE.put(`email_ids:${alias}`, JSON.stringify(ids), { expirationTtl: ttl });
 
@@ -383,7 +421,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
           <label class="block text-xs font-black uppercase tracking-widest mb-3 opacity-70">自定义前缀</label>
           <div class="relative">
             <input type="text" id="prefixInput" placeholder="留空随机生成" 
-              class="w-full px-4 py-3 border-2 border-black font-mono text-lg focus:outline-none focus:shadow-[3px_3px_0_0_rgba(0,0,0,1)] transition-shadow">
+              class="w-full pl-4 pr-28 py-3 border-2 border-black font-mono text-lg focus:outline-none focus:shadow-[3px_3px_0_0_rgba(0,0,0,1)] transition-shadow">
             <span class="absolute right-4 top-1/2 -translate-y-1/2 font-bold opacity-50">@<span id="domainDisplay">loading...</span></span>
           </div>
         </div>
@@ -463,7 +501,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
     let lastEmailCount = 0;
 
     const $ = id => document.getElementById(id);
-$('domainDisplay').textContent = window.location.host;
+$('domainDisplay').textContent = location.hostname === 'localhost' ? location.host : 'mrwuliu.top';
 
     $('generateBtn').addEventListener('click', async () => {
       try {
@@ -476,6 +514,9 @@ $('domainDisplay').textContent = window.location.host;
         currentAlias = data.alias;
         currentSignature = data.signature;
         currentEmail = data.email;
+        
+        const domain = data.email.split('@')[1];
+        if (domain) $('domainDisplay').textContent = domain;
         
         $('emailAddress').textContent = data.email;
         $('emailInfo').textContent = '过期: ' + new Date(data.expiresAt).toLocaleString('zh-CN');

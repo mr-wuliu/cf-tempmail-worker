@@ -2,6 +2,26 @@
 
 基于 Cloudflare Workers 的临时邮箱服务，免费套餐即可运行。
 
+在线体验: [tempemail.mrwuliu.top](https://tempemail.mrwuliu.top/)
+
+## 截图
+
+**首页** — 打开即可生成临时邮箱：
+
+![Homepage](./docs/screenshot.png)
+
+**生成邮箱后** — 获得临时邮箱地址，等待接收邮件：
+
+![Active](./docs/screenshot-active.png)
+
+## 特性
+
+- 零成本运行，Cloudflare 免费套餐即可部署
+- 一键生成随机邮箱地址，支持自定义前缀
+- 实时查看收件箱，邮件自动过期清理
+- 纯 Worker + KV 架构，无需额外服务器或数据库
+- 收到的邮件可转发到指定邮箱
+
 ## 前置条件
 
 - Cloudflare 账户（免费套餐）
