@@ -51,6 +51,48 @@ export default {
       return handleIngestEmail(request, env);
     }
 
+    // OG Image 重定向
+    if (path === '/og-image.png') {
+      return Response.redirect('https://mrwuliu.top/images/images/ffca1fef-9475-4eb5-a43e-4f10ebc1ca7b.png', 301);
+    }
+
+    // SEO: robots.txt
+    if (path === '/robots.txt') {
+      const domain = env.SITE_DOMAIN || 'tempemail.mrwuliu.top';
+      return new Response(
+        `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: https://${domain}/sitemap.xml\n`,
+        { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }
+      );
+    }
+
+    // SEO: sitemap.xml
+    if (path === '/sitemap.xml') {
+      const domain = env.SITE_DOMAIN || 'tempemail.mrwuliu.top';
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>https://${domain}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>`,
+        { headers: { 'Content-Type': 'application/xml; charset=utf-8' } }
+      );
+    }
+
+    // SEO: manifest.json (PWA)
+    if (path === '/manifest.json') {
+      const domain = env.SITE_DOMAIN || 'tempemail.mrwuliu.top';
+      return new Response(JSON.stringify({
+        name: "临时邮箱 Temp Mail",
+        short_name: "TempMail",
+        description: "免费临时邮箱，一键生成一次性邮箱地址",
+        start_url: "/",
+        display: "standalone",
+        background_color: "#e8e4d9",
+        theme_color: "#000000",
+        icons: [{
+          src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%23f8bbd0'/><g fill='%23f48fb1'><ellipse cx='35' cy='38' rx='12' ry='18' transform='rotate(-30 35 38)'/><ellipse cx='65' cy='38' rx='12' ry='18' transform='rotate(30 65 38)'/></g><circle cx='50' cy='50' r='10' fill='%23fff59d'/></svg>",
+          sizes: "any",
+          type: "image/svg+xml"
+        }]
+      }), { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+    }
+
     return new Response('Not Found', { status: 404 });
   },
 
@@ -391,9 +433,85 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>临时邮箱</title>
+  <title>临时邮箱 - 免费一次性临时邮件服务 | Temp Mail</title>
+  <meta name="description" content="免费临时邮箱服务，一键生成一次性邮箱地址。无需注册，阅后即焚，保护隐私。支持自定义前缀，自动接收验证码邮件，适用于网站注册、测试等场景。">
+  <meta name="keywords" content="临时邮箱,一次性邮箱,临时邮件,免费临时邮箱,temp mail,disposable email,temporary email,验证码接收,隐私保护,匿名邮箱,临时Email">
+  <meta name="robots" content="index, follow">
+  <meta name="author" content="mrwuliu">
+  <meta name="theme-color" content="#000000">
+  <link rel="canonical" href="https://tempemail.mrwuliu.top/">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%23f8bbd0'/><g fill='%23f48fb1'><ellipse cx='35' cy='38' rx='12' ry='18' transform='rotate(-30 35 38)'/><ellipse cx='65' cy='38' rx='12' ry='18' transform='rotate(30 65 38)'/><ellipse cx='30' cy='58' rx='12' ry='18' transform='rotate(-15 30 58)'/><ellipse cx='70' cy='58' rx='12' ry='18' transform='rotate(15 70 58)'/><ellipse cx='50' cy='70' rx='12' ry='18' transform='rotate(0 50 70)'/></g><circle cx='50' cy='50' r='10' fill='%23fff59d'/><circle cx='48' cy='47' r='2' fill='%23ffcc02'/><circle cx='53' cy='49' r='2' fill='%23ffcc02'/><circle cx='50' cy='54' r='1.5' fill='%23ffcc02'/></svg>" type="image/svg+xml">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="临时邮箱 - 免费一次性临时邮件服务">
+  <meta property="og:description" content="免费临时邮箱，一键生成一次性邮箱地址。无需注册，阅后即焚，保护隐私安全。">
+  <meta property="og:url" content="https://tempemail.mrwuliu.top/">
+  <meta property="og:site_name" content="Temp Mail">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="https://mrwuliu.top/images/images/ffca1fef-9475-4eb5-a43e-4f10ebc1ca7b.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="临时邮箱 - 免费一次性临时邮件服务">
+  <meta name="twitter:description" content="免费临时邮箱，一键生成一次性邮箱地址。无需注册，阅后即焚，保护隐私安全。">
+  <meta name="twitter:image" content="https://mrwuliu.top/images/images/ffca1fef-9475-4eb5-a43e-4f10ebc1ca7b.png">
+
+  <!-- JSON-LD Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "临时邮箱 Temp Mail",
+    "url": "https://tempemail.mrwuliu.top/",
+    "description": "免费临时邮箱服务，一键生成一次性邮箱地址，无需注册，阅后即焚，保护隐私。",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Web",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "CNY"
+    },
+    "featureList": ["一键生成临时邮箱", "自动接收验证码", "阅后即焚", "自定义邮箱前缀", "无需注册"]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "什么是临时邮箱？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "临时邮箱是一种一次性使用的邮箱服务，生成后可正常接收邮件，过期后自动销毁，无需注册，保护您的真实邮箱不被泄露。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "临时邮箱安全吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "临时邮箱通过 HMAC 签名认证保护您的邮件内容，只有持有签名的人才能查看邮件。邮件到期后自动从服务器删除，不留任何痕迹。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "临时邮箱能用来做什么？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "临时邮箱适用于网站注册验证、接收验证码、测试邮件功能、防止垃圾邮件骚扰等场景。不适用于重要账号绑定和长期通信。"
+        }
+      }
+    ]
+  }
+  </script>
+
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="manifest" href="/manifest.json">
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700;900&display=swap');
     body { font-family: 'Noto Serif SC', Georgia, serif; }
@@ -457,39 +575,100 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
         </div>
       </section>
     </div>
-  </div>
 
-  <!-- 邮件详情弹窗 -->
-  <div id="emailModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-    <div class="bg-[#e8e4d9] border-2 border-black w-full max-w-2xl max-h-[80vh] overflow-y-auto shadow-[8px_8px_0_0_rgba(0,0,0,1)]">
-      <div class="sticky top-0 bg-black text-white p-4 flex justify-between items-center">
-        <span class="font-black text-lg">邮件详情</span>
-        <button id="modalClose" class="px-4 py-2 bg-white text-black font-bold border-2 border-white hover:bg-gray-100">关闭</button>
-      </div>
-      <div class="p-6 space-y-4">
-        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
-          <span class="text-xs font-black uppercase opacity-50">发件人</span>
-          <span id="detailFrom" class="font-bold break-all"></span>
+    <!-- 邮件详情弹窗 -->
+    <div id="emailModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div class="bg-[#e8e4d9] border-2 border-black w-full max-w-2xl max-h-[80vh] overflow-y-auto shadow-[8px_8px_0_0_rgba(0,0,0,1)]">
+        <div class="sticky top-0 bg-black text-white p-4 flex justify-between items-center">
+          <span class="font-black text-lg">邮件详情</span>
+          <button id="modalClose" class="px-4 py-2 bg-white text-black font-bold border-2 border-white hover:bg-gray-100">关闭</button>
         </div>
-        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
-          <span class="text-xs font-black uppercase opacity-50">收件人</span>
-          <span id="detailTo" class="font-mono text-sm break-all"></span>
-        </div>
-        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
-          <span class="text-xs font-black uppercase opacity-50">主题</span>
-          <span id="detailSubject" class="font-bold"></span>
-        </div>
-        <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
-          <span class="text-xs font-black uppercase opacity-50">时间</span>
-          <span id="detailTime" class="opacity-70"></span>
-        </div>
-        <hr class="border-black">
-        <div>
-          <div class="text-xs font-black uppercase opacity-50 mb-2">内容</div>
-          <div id="detailContent" class="bg-white border-2 border-black p-4 whitespace-pre-wrap font-mono text-sm max-h-[300px] overflow-y-auto"></div>
+        <div class="p-6 space-y-4">
+          <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+            <span class="text-xs font-black uppercase opacity-50">发件人</span>
+            <span id="detailFrom" class="font-bold break-all"></span>
+          </div>
+          <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+            <span class="text-xs font-black uppercase opacity-50">收件人</span>
+            <span id="detailTo" class="font-mono text-sm break-all"></span>
+          </div>
+          <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+            <span class="text-xs font-black uppercase opacity-50">主题</span>
+            <span id="detailSubject" class="font-bold"></span>
+          </div>
+          <div class="grid grid-cols-[80px_1fr] gap-2 items-baseline">
+            <span class="text-xs font-black uppercase opacity-50">时间</span>
+            <span id="detailTime" class="opacity-70"></span>
+          </div>
+          <hr class="border-black">
+          <div>
+            <div class="text-xs font-black uppercase opacity-50 mb-2">内容</div>
+            <div id="detailContent" class="bg-white border-2 border-black p-4 whitespace-pre-wrap font-mono text-sm max-h-[300px] overflow-y-auto"></div>
+          </div>
         </div>
       </div>
     </div>
+
+    <!-- SEO: Features + FAQ Section -->
+    <section class="mt-12 grid md:grid-cols-3 gap-4">
+    <div class="bg-white border-2 border-black p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
+      <div class="text-3xl mb-3">⚡</div>
+      <h3 class="font-black text-lg mb-2">一键生成</h3>
+      <p class="text-sm opacity-70">无需注册，点击即可获得一个临时邮箱地址。支持自定义前缀，满足个性化需求。</p>
+    </div>
+    <div class="bg-white border-2 border-black p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)] rotate-[0.5deg]">
+      <div class="text-3xl mb-3">🔒</div>
+      <h3 class="font-black text-lg mb-2">隐私保护</h3>
+      <p class="text-sm opacity-70">使用临时邮箱注册网站，真实邮箱永不泄露。邮件到期自动销毁，阅后即焚。</p>
+    </div>
+    <div class="bg-white border-2 border-black p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)] -rotate-[0.5deg]">
+      <div class="text-3xl mb-3">🆓</div>
+      <h3 class="font-black text-lg mb-2">完全免费</h3>
+      <p class="text-sm opacity-70">基于 Cloudflare Workers 构建，零成本运营。无广告、无限制、无需注册，即开即用。</p>
+    </div>
+  </section>
+
+  <section class="mt-8 bg-white border-2 border-black p-6 shadow-[6px_6px_0_0_rgba(0,0,0,1)]">
+    <h2 class="text-2xl font-black mb-6">常见问题</h2>
+    <div class="space-y-4">
+      <details class="border-2 border-black p-4">
+        <summary class="font-bold cursor-pointer">什么是临时邮箱？</summary>
+        <p class="mt-3 text-sm opacity-70">临时邮箱（Temp Mail）是一种一次性使用的邮箱服务。您可以生成一个临时的邮箱地址来接收邮件，用于网站注册、接收验证码等场景。邮件过期后自动销毁，保护您的真实邮箱不被垃圾邮件骚扰。</p>
+      </details>
+      <details class="border-2 border-black p-4">
+        <summary class="font-bold cursor-pointer">临时邮箱安全吗？</summary>
+        <p class="mt-3 text-sm opacity-70">安全。我们使用 HMAC 签名认证保护您的邮件，只有持有签名的人才能查看邮件内容。邮件到期后自动从服务器删除，不留痕迹。所有数据传输均使用 HTTPS 加密。</p>
+      </details>
+      <details class="border-2 border-black p-4">
+        <summary class="font-bold cursor-pointer">临时邮箱能用来做什么？</summary>
+        <p class="mt-3 text-sm opacity-70">适用于：网站注册验证、接收短信验证码替代方案、测试邮件功能、防止营销邮件骚扰、保护个人隐私等。不建议用于重要账号绑定或长期通信。</p>
+      </details>
+      <details class="border-2 border-black p-4">
+        <summary class="font-bold cursor-pointer">临时邮箱地址有效期多久？</summary>
+        <p class="mt-3 text-sm opacity-70">默认有效期为 10 分钟，邮件到期后自动从服务器删除。您可以在有效期内随时查看收到的邮件。</p>
+      </details>
+      <details class="border-2 border-black p-4">
+        <summary class="font-bold cursor-pointer">支持自定义邮箱前缀吗？</summary>
+        <p class="mt-3 text-sm opacity-70">支持！您可以在输入框中填写自定义前缀（如 yourname），生成 yourname@temp.mrwuliu.top 的临时邮箱地址。支持字母、数字、点、下划线和连字符。</p>
+      </details>
+    </div>
+  </section>
+
+  <!-- Share Buttons -->
+  <section class="mt-8 bg-white border-2 border-black p-6 shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
+    <h2 class="text-lg font-black mb-4">分享给朋友</h2>
+    <div class="flex flex-wrap gap-3">
+      <button onclick="shareToTwitter()" class="px-5 py-3 bg-black text-white font-bold border-2 border-black shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all text-sm">𝕏 分享到 Twitter</button>
+      <button onclick="shareToWeibo()" class="px-5 py-3 bg-[#e6162d] text-white font-bold border-2 border-black shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all text-sm">📱 分享到微博</button>
+      <button onclick="copyShareLink()" class="px-5 py-3 bg-white font-bold border-2 border-black shadow-[3px_3px_0_0_rgba(0,0,0,1)] hover:shadow-[1px_1px_0_0_rgba(0,0,0,1)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all text-sm">📋 复制链接</button>
+    </div>
+  </section>
+
+  <footer class="mt-12 text-center opacity-40 text-sm pb-8">
+    <p>临时邮箱 Temp Mail — 免费一次性临时邮件服务 | Powered by Cloudflare Workers</p>
+    <p class="mt-1">开源项目：<a href="https://github.com/cf-tempmail/cf-tempmail-cli" class="underline" target="_blank" rel="noopener">GitHub</a></p>
+  </footer>
+
   </div>
 
   <script>
@@ -501,7 +680,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
     let lastEmailCount = 0;
 
     const $ = id => document.getElementById(id);
-$('domainDisplay').textContent = location.hostname === 'localhost' ? location.host : 'mrwuliu.top';
+$('domainDisplay').textContent = location.hostname === 'localhost' ? location.host : 'temp.mrwuliu.top';
 
     $('generateBtn').addEventListener('click', async () => {
       try {
@@ -642,6 +821,27 @@ $('domainDisplay').textContent = location.hostname === 'localhost' ? location.ho
       const d = document.createElement('div');
       d.textContent = t;
       return d.innerHTML;
+    }
+
+    function shareToTwitter() {
+      const text = '推荐一个超好用的免费临时邮箱服务！一键生成，阅后即焚，保护隐私 🌸';
+      const url = 'https://tempemail.mrwuliu.top/';
+      window.open('https://twitter.com/intent/tweet?text=' + encodeURIComponent(text) + '&url=' + encodeURIComponent(url), '_blank');
+    }
+
+    function shareToWeibo() {
+      const title = '推荐一个免费临时邮箱服务！';
+      const url = 'https://tempemail.mrwuliu.top/';
+      window.open('https://service.weibo.com/share/share.php?title=' + encodeURIComponent(title) + '&url=' + encodeURIComponent(url), '_blank');
+    }
+
+    function copyShareLink() {
+      navigator.clipboard.writeText('https://tempemail.mrwuliu.top/').then(() => {
+        const btn = event.target.closest('button');
+        const original = btn.textContent;
+        btn.textContent = '已复制！';
+        setTimeout(() => btn.textContent = original, 1500);
+      });
     }
   </script>
 </body>
