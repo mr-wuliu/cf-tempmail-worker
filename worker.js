@@ -177,7 +177,10 @@ export default {
       }
     }
     
-    const subject = message.headers.get('subject') || '(无主题)';
+    // 主题头可能是折叠多行 + RFC 2047 编码，同样需要解码
+    const subject = decodeEncodedWords(
+      (message.headers.get('subject') || '').replace(/\r?\n[ \t]+/g, ' ')
+    ).trim() || '(无主题)';
     
     // quoted-printable 解码函数（支持 UTF-8）
     const decodeQP = (str) => {
