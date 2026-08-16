@@ -123,32 +123,59 @@ export default {
       }
     }
     
+    // 解码 RFC 2047 encoded word（=?charset?B/Q?...?=，支持 utf-8/gb2312/gbk/big5 等任意字符集）
+    const decodeEncodedWords = (str) => {
+      if (!str) return '';
+      // RFC 2047：相邻 encoded word 之间的空白解码后应删除
+      let out = str.replace(/(\?=)[ \t\r\n]+(=\?)/g, '$1$2');
+      return out.replace(/=\?([^?\s]+)\?([bBqQ])\?([^? ]*)\?=/g, (_, charset, encoding, text) => {
+        try {
+          const bytes = [];
+          if (encoding.toUpperCase() === 'B') {
+            const bin = atob(text);
+            for (let i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i));
+          } else {
+            // Q 编码：_ 代表空格，=XX 代表一个原始字节
+            for (let i = 0; i < text.length; i++) {
+              const ch = text[i];
+              if (ch === '_') {
+                bytes.push(0x20);
+              } else if (ch === '=' && /^[0-9A-F]{2}$/i.test(text.substr(i + 1, 2) || '')) {
+                bytes.push(parseInt(text.substr(i + 1, 2), 16));
+                i += 2;
+              } else {
+                bytes.push(ch.charCodeAt(0) & 0xff);
+              }
+            }
+          }
+          // 编码内容是字节序列，必须按声明的字符集解码（去掉 RFC 2231 语言标签如 utf-8*zh-CN）
+          const label = charset.split('*')[0];
+          try {
+            return new TextDecoder(label).decode(new Uint8Array(bytes));
+          } catch {
+            return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+          }
+        } catch {
+          return text; // base64 非法等场景保留原文
+        }
+      });
+    };
+
     // 从 From header 提取显示名
     let from = message.from;
-    const fromHeaderMatch = rawHeaders.match(/^From:\s*(.+)$/im);
-    if (fromHeaderMatch) {
-      const fromHeader = fromHeaderMatch[1].trim();
-      // 匹配 "Name" <email> 或 Name <email>
-      const namedMatch = fromHeader.match(/"([^"]+)"\s*<([^>]+)>/i) || fromHeader.match(/([^<]+)\s*<([^>]+)>/i);
+    const fromMatch = rawHeaders.match(/^From:[ \t]*((?:[^\r\n]|\r?\n[ \t]+)*)/im);
+    if (fromMatch) {
+      // 展开折叠的续行（续行以空格/Tab 开头）
+      const fromHeader = fromMatch[1].replace(/\r?\n[ \t]+/g, ' ').trim();
+      // 匹配 "Name" <email> / Name <email> / <email> / 裸地址
+      const namedMatch = fromHeader.match(/^\s*"?(.*?)"?\s*<([^<>]+)>/);
       if (namedMatch) {
-        from = namedMatch[1].trim() || namedMatch[2];
-      } else if (fromHeader.includes('<')) {
-        from = fromHeader;
+        const name = decodeEncodedWords(namedMatch[1]).trim();
+        from = name || namedMatch[2];
+      } else {
+        from = decodeEncodedWords(fromHeader);
       }
     }
-    
-    // 解码 encoded words (=?utf-8?B?...?= or =?utf-8?Q?...?=)
-    from = from.replace(/=\?utf-8\?([BQ])\?([^?]+)\?=/gi, (_, encoding, text) => {
-      try {
-        if (encoding.toUpperCase() === 'B') {
-          return new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
-        } else {
-          return text.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_, hex) => 
-            String.fromCharCode(parseInt(hex, 16))
-          );
-        }
-      } catch { return text; }
-    });
     
     const subject = message.headers.get('subject') || '(无主题)';
     
